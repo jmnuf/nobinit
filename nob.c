@@ -1,5 +1,7 @@
+#include <limits.h>
+#include <stdlib.h>
+
 #define NOB_IMPLEMENTATION
-#define NOB_STRIP_PREFIX
 #include "nob.h"
 
 #define BUILD_FOLDER "./build/"
@@ -12,12 +14,15 @@ Cmd cmd = {0};
 
 
 void print_usage(const char *program_name) {
-  printf("Usage: %s [FLAGS] [run [..BUILD_EXE_ARGS]]\n", program_name);
+  printf("Usage: %s [FLAGS] [COMMAND]\n", program_name);
   printf("    run        ---        Run built executable\n");
   printf("Flags:\n");
   printf("    -B         ---        Force re-building\n");
   printf("    -g         ---        Include debug information\n");
   printf("    -h         ---        Print this help message\n");
+  printf("Commands:\n");
+  printf("    run [..RUN_ARGS]  ---   Run built executable\n");
+  printf("    install <path>    ---   Install optimized build at path\n");
 }
 
 char *zstr_replace_in_place(char *zstr, char needle, char replacement) {
@@ -207,6 +212,8 @@ int main(int argc, char **argv) {
   bool should_run = false;
   bool force_rebuild = false;
   bool with_debug_info = false;
+  const char *install_location = NULL;
+  bool no_backup_install = false;
   while (argc) {
     const char *arg = shift(argv, argc);
 
@@ -225,8 +232,25 @@ int main(int argc, char **argv) {
       continue;
     }
 
+    if (strcmp(arg, "--no-backup") == 0) {
+      no_backup_install = true;
+      continue;
+    }
+
     if (strcmp(arg, "run") == 0) {
       should_run = true;
+      break;
+    }
+
+    if (strcmp(arg, "install") == 0) {
+      if (argc == 0) {
+        nob_log(ERROR, "Missing install path for command: %s", arg);
+        print_usage(program_name);
+        return 1;
+      }
+
+      install_location = shift(argv, argc);
+      with_debug_info = false;
       break;
     }
 
@@ -241,6 +265,10 @@ int main(int argc, char **argv) {
   if (!build_templates(force_rebuild)) return 1;
 
   output_path = BUILD_FOLDER"nobinit";
+  if (install_location) {
+    with_debug_info = false;
+    output_path = BUILD_FOLDER"nobinit.optimized";
+  }
   if (force_rebuild || needs_rebuild1(output_path, "main.c")) {
     nob_cc(&cmd);
     nob_cc_flags(&cmd);
@@ -255,6 +283,8 @@ int main(int argc, char **argv) {
     }
 
     cmd_append(&cmd, "-lcurl");
+
+    if (install_location) cmd_append(&cmd, "-O3");
     
     if (!cmd_run(&cmd)) return 1;
   }
@@ -267,6 +297,68 @@ int main(int argc, char **argv) {
     }
 
     cmd_run(&cmd);
+  } else if (install_location) {
+    const char *full_path = realpath(install_location, NULL);
+    if (!full_path) {
+      nob_log(WARNING, "realpath(3): %s", strerror(errno));
+      full_path = install_location; // No real path? Well fuk it, we ball
+    }
+
+    const char *dir;
+    const char *fname;
+    if (file_exists(full_path)) {
+      File_Type full_path_type = get_file_type(full_path);
+      if (full_path_type == FILE_DIRECTORY) {
+        String_View full_path_sv = sv_from_cstr(full_path);
+        #ifdef _WIN32
+        while (sv_ends_with_cstr(full_path_sv, "\\")) {
+          sv_chop_right(&full_path_sv, 1);
+        }
+        full_path = temp_sprintf(SV_Fmt"\\nobinit", SV_Arg(full_path_sv));
+        #else
+        while (sv_ends_with_cstr(full_path_sv, "/")) {
+          sv_chop_right(&full_path_sv, 1);
+        }
+        full_path = temp_sprintf(SV_Fmt"/nobinit", SV_Arg(full_path_sv));
+        #endif// _WIN32
+      } else if (full_path_type == FILE_SYMLINK) {
+        nob_log(ERROR, "Item `%s` is a symlink so can't install build in it", dir);
+        return 1;
+      } else if (full_path_type != FILE_REGULAR) {
+        nob_log(ERROR, "Item `%s` is a mystery file type so can't install build in it", dir);
+        return 1;
+      }
+    }
+
+    dir = temp_dir_name(full_path);
+    fname = temp_file_name(full_path);
+    if (!file_exists(dir)) {
+      nob_log(ERROR, "Folder `%s` does not exist so can't install build in it with name `%s`", dir, fname);
+      return 1;
+    }
+    if (get_file_type(dir) != FILE_DIRECTORY) {
+      nob_log(ERROR, "Item `%s` is not a directory so can't install build in it with name `%s`", dir, fname);
+      return 1;
+    }
+
+    if (file_exists(full_path)) {
+      const char *backup_path = temp_sprintf(BUILD_FOLDER"%s.bak", fname);
+      if (no_backup_install) {
+        nob_log(INFO, "Overwriting existing file: `%s`", full_path);
+      } else {
+        nob_log(WARNING, "File already exists doing a backup of it to: `%s`", backup_path);
+        Log_Level lvl = minimal_log_level;
+        minimal_log_level = WARNING;
+        if (!copy_file(full_path, backup_path)) return 1;
+        minimal_log_level = lvl;
+      }
+    }
+
+    if (!copy_file(output_path, full_path)) {
+      nob_log(ERROR, "Install failed!");
+      return 1;
+    }
+    nob_log(INFO, "Install done!");
   }
 
   return 0;
