@@ -167,7 +167,7 @@ bool fetch_latest_nob_h() {
   }
 
   if (!write_entire_file(temp_sprintf("%s/nob.h", nobinitdir), sb.items, sb.count)) return_defer(false);
-  nob_log(NOB_INFO, "Saved nob.h");
+  nob_log(NOB_INFO, "Saved ~/"NOBINIT_DIRNAME"/nob.h");
 
 defer:
   if (handle) curl_easy_cleanup(handle);
